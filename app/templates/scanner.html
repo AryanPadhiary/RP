@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Scanner Console</title>
+    <link rel="stylesheet" href="/static/styles.css">
+    <script defer src="/static/html5-qrcode.min.js"></script>
+</head>
+<body>
+    <main class="main-card">
+        <h1>Scanner Console</h1>
+        <p>Authorize this device with the kiosk API key and start the camera to scan student passes.</p>
+
+        <section class="flex-col">
+            <input id="api-key" type="password" placeholder="Scanner API Key (e.g. hostel-kiosk-secret)">
+            <select id="location">
+                <option value="hostel">Hostel Entrance</option>
+                <option value="mess">Student Mess</option>
+            </select>
+            <button id="start-btn" type="button">Start Camera &amp; Scanner</button>
+            <div id="scanner-status" class="alert" style="display:none;"></div>
+        </section>
+
+        <section class="flex" style="margin-top: 24px;">
+            <div class="camera-view" id="reader"></div>
+            <div class="flex-col" style="flex:1;">
+                <div id="result" class="alert" style="display:none;"></div>
+                <div>
+                    <h3>Recent Scans</h3>
+                    <ul id="log" style="list-style:none; padding:0; margin:0;"></ul>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <script>
+        const startBtn = document.getElementById("start-btn");
+        const apiKeyInput = document.getElementById("api-key");
+        const locationSelect = document.getElementById("location");
+        const statusBanner = document.getElementById("scanner-status");
+        const resultBanner = document.getElementById("result");
+        const logList = document.getElementById("log");
+        const readerElem = document.getElementById("reader");
+
+        let html5QrcodeScanner = null;
+        let isRunning = false;
+
+        function setStatus(message, type = "info") {
+            statusBanner.textContent = message;
+            statusBanner.style.display = "block";
+            statusBanner.className = `alert ${type === "error" ? "error" : "success"}`;
+        }
+
+        function setResult(message, type = "info") {
+            resultBanner.textContent = message;
+            resultBanner.style.display = "block";
+            resultBanner.className = `alert ${type === "error" ? "error" : "success"}`;
+        }
+
+        function appendLog(entry, isSuccess) {
+            const li = document.createElement("li");
+            li.textContent = `${new Date(entry.scanned_at).toLocaleTimeString()} &bull; ${entry.student?.name ?? "Unknown"} &bull; ${entry.location?.name ?? locationSelect.options[locationSelect.selectedIndex].text}`;
+            li.style.color = isSuccess ? "#bbf7d0" : "#fecaca";
+            logList.prepend(li);
+            while (logList.children.length > 10) {
+                logList.removeChild(logList.lastChild);
+            }
+        }
+
+        async function verifyToken(decodedText) {
+            const payload = {
+                token: decodedText,
+                location_slug: locationSelect.value,
+            };
+            const response = await fetch("/access/verify", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-API-Key": apiKeyInput.value,
+                },
+                body: JSON.stringify(payload),
+            });
+            if (!response.ok) {
+                throw new Error(`Verification failed (${response.status})`);
+            }
+            return await response.json();
+        }
+
+        function onScanSuccess(decodedText) {
+            verifyToken(decodedText)
+                .then((data) => {
+                    if (data.allowed) {
+                        setResult(`Access granted to ${data.student.name}`, "success");
+                        appendLog(data, true);
+                    } else {
+                        setResult(`Denied: ${data.reason}`, "error");
+                        appendLog({
+                            scanned_at: new Date().toISOString(),
+                            student: { name: "Unknown" },
+                            location: { name: locationSelect.options[locationSelect.selectedIndex].text },
+                        }, false);
+                    }
+                })
+                .catch((err) => {
+                    console.error(err);
+                    setResult(err.message, "error");
+                });
+        }
+
+        function onScanFailure(error) {
+            // Occasional decode errors are expected; log silently.
+            console.warn("Scan error", error);
+        }
+
+        startBtn.addEventListener("click", () => {
+            if (!apiKeyInput.value) {
+                setStatus("Enter the scanner API key first", "error");
+                return;
+            }
+            if (isRunning) {
+                html5QrcodeScanner.stop().then(() => {
+                    html5QrcodeScanner.clear();
+                    isRunning = false;
+                    startBtn.textContent = "Start Camera & Scanner";
+                    setStatus("Scanner stopped", "info");
+                });
+                return;
+            }
+
+            html5QrcodeScanner = new Html5Qrcode("reader");
+            Html5Qrcode.getCameras().then((devices) => {
+                if (!devices.length) {
+                    setStatus("No camera found", "error");
+                    return;
+                }
+                const cameraId = devices[0].id;
+                html5QrcodeScanner.start(
+                    cameraId,
+                    { fps: 15, qrbox: { width: 320, height: 320 }, aspectRatio: 1.0 },
+                    onScanSuccess,
+                    onScanFailure
+                ).then(() => {
+                    isRunning = true;
+                    startBtn.textContent = "Stop Scanner";
+                    setStatus("Scanner running", "success");
+                }).catch((err) => {
+                    console.error(err);
+                    setStatus("Unable to start camera: " + err, "error");
+                });
+            }).catch((err) => {
+                console.error(err);
+                setStatus("Camera access denied: " + err, "error");
+            });
+        });
+    </script>
+</body>
+</html>
+
+
+

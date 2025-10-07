@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Student QR Portal</title>
+    <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+    <main class="main-card">
+        <h1>Student QR Pass</h1>
+        <p>Log in with your student email to receive a live QR pass. The code refreshes automatically and must be scanned on entry.</p>
+
+        <section id="login-section">
+            <form id="login-form">
+                <div class="form-row">
+                    <input id="email" name="username" type="email" placeholder="student@college.edu" required>
+                    <input id="password" name="password" type="password" placeholder="Password" required>
+                </div>
+                <button type="submit">Sign in &amp; Generate QR</button>
+            </form>
+            <div id="login-error" class="alert error" style="display:none;"></div>
+        </section>
+
+        <section id="qr-section" style="display:none;">
+            <div class="qr-box">
+                <div id="qr-code"></div>
+                <div>
+                    <p id="student-name"></p>
+                    <p id="qr-expiry"></p>
+                </div>
+                <button id="logout-btn" type="button">Log out</button>
+            </div>
+        </section>
+    </main>
+
+    <script>
+        const loginForm = document.getElementById("login-form");
+        const loginError = document.getElementById("login-error");
+        const loginSection = document.getElementById("login-section");
+        const qrSection = document.getElementById("qr-section");
+        const qrCodeBox = document.getElementById("qr-code");
+        const studentName = document.getElementById("student-name");
+        const qrExpiry = document.getElementById("qr-expiry");
+        const logoutBtn = document.getElementById("logout-btn");
+
+        let tokenRefreshInterval = null;
+        let studentProfile = null;
+
+        const state = {
+            get accessToken() {
+                return window.localStorage.getItem("access_token");
+            },
+            set accessToken(value) {
+                if (value) {
+                    window.localStorage.setItem("access_token", value);
+                } else {
+                    window.localStorage.removeItem("access_token");
+                }
+            }
+        };
+
+        async function fetchProfile() {
+            const response = await fetch("/auth/me", {
+                headers: {
+                    "Authorization": `Bearer ${state.accessToken}`
+                }
+            });
+            if (!response.ok) {
+                throw new Error("Failed to load profile");
+            }
+            studentProfile = await response.json();
+            studentName.textContent = `${studentProfile.full_name} &bull; ${studentProfile.email}`;
+        }
+
+        async function requestQrToken() {
+            const response = await fetch("/qr/issue", {
+                method: "POST",
+                headers: {
+                    "Authorization": `Bearer ${state.accessToken}`
+                }
+            });
+            if (!response.ok) {
+                throw new Error("Failed to refresh QR code");
+            }
+            const data = await response.json();
+            renderQr(data.qr_image);
+            const expires = new Date(data.expires_at);
+            qrExpiry.textContent = `Expires at ${expires.toLocaleTimeString()} (auto-refreshes every 25 seconds)`;
+        }
+
+        function renderQr(imageDataUrl) {
+            qrCodeBox.innerHTML = "";
+            const img = document.createElement("img");
+            img.src = imageDataUrl;
+            img.alt = "Student QR code";
+            img.width = 320;
+            img.height = 320;
+            qrCodeBox.appendChild(img);
+        }
+
+        async function login(credentials) {
+            const body = new URLSearchParams(credentials);
+            const response = await fetch("/auth/token", {
+                method: "POST",
+                headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                body,
+            });
+            if (!response.ok) {
+                throw new Error("Invalid credentials");
+            }
+            const data = await response.json();
+            state.accessToken = data.access_token;
+        }
+
+        function showQrSection() {
+            loginSection.style.display = "none";
+            qrSection.style.display = "block";
+        }
+
+        function showLoginSection() {
+            loginSection.style.display = "block";
+            qrSection.style.display = "none";
+        }
+
+        async function startQrRefresh() {
+            try {
+                await fetchProfile();
+                await requestQrToken();
+                tokenRefreshInterval = setInterval(() => {
+                    requestQrToken().catch(console.error);
+                }, 25000);
+                showQrSection();
+            } catch (err) {
+                console.error(err);
+                state.accessToken = null;
+                showLoginSection();
+                loginError.textContent = "Session expired. Please sign in again.";
+                loginError.style.display = "block";
+            }
+        }
+
+        loginForm.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            loginError.style.display = "none";
+            const credentials = {
+                username: event.target.username.value,
+                password: event.target.password.value,
+            };
+            try {
+                await login(credentials);
+                await startQrRefresh();
+            } catch (err) {
+                loginError.textContent = err.message;
+                loginError.style.display = "block";
+            }
+        });
+
+        logoutBtn.addEventListener("click", () => {
+            state.accessToken = null;
+            studentProfile = null;
+            clearInterval(tokenRefreshInterval);
+            showLoginSection();
+        });
+
+        // Auto resume session
+        if (state.accessToken) {
+            startQrRefresh();
+        }
+    </script>
+</body>
+</html>
+
+
+
+
+
+
